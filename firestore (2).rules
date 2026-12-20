@@ -1,0 +1,76 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signed() { return request.auth != null; }
+    function admin() {
+      return signed() && request.auth.token.email_verified == true
+        && request.auth.token.email == 'sarhanessrin@gmail.com';
+    }
+    function okStr(v, n) { return v is string && v.size() < n; }
+    function meDoc() { return get(/databases/$(database)/documents/artisans/$(request.auth.uid)).data; }
+    function approvedArtisan() {
+      return signed() && exists(/databases/$(database)/documents/artisans/$(request.auth.uid))
+        && meDoc().approved == true;
+    }
+    function reqOf(rid) { return get(/databases/$(database)/documents/requests/$(rid)).data; }
+
+    match /artisans/{id} {
+      allow read: if resource.data.approved == true || admin() || (signed() && request.auth.uid == id);
+      allow create: if signed() && request.auth.uid == id
+        && request.resource.data.approved == false
+        && okStr(request.resource.data.name, 80)
+        && request.resource.data.get('photo', '').size() < 30000;
+      allow update, delete: if admin();
+      match /private/{d} {
+        allow read: if admin() || (signed() && request.auth.uid == id);
+        allow create, update: if signed() && request.auth.uid == id
+          && okStr(request.resource.data.phone, 20);
+        allow delete: if admin();
+      }
+    }
+
+    match /requests/{rid} {
+      allow read: if admin()
+        || (signed() && resource.data.get('uid', '') == request.auth.uid)
+        || (approvedArtisan() && resource.data.get('status', '') == 'open'
+            && resource.data.get('service', '') == meDoc()['service'])
+        || (signed() && resource.data.get('artisanUid', '') == request.auth.uid);
+      allow create: if signed() && (
+        (request.resource.data.status == 'new'
+          && okStr(request.resource.data.name, 80) && okStr(request.resource.data.phone, 20))
+        ||
+        (request.resource.data.status == 'open'
+          && request.resource.data.uid == request.auth.uid
+          && !('phone' in request.resource.data)
+          && request.resource.data.get('photo', '').size() < 150000
+          && okStr(request.resource.data.get('desc', ''), 1000)));
+      allow update: if admin() || (signed()
+        && resource.data.get('uid', '') == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'artisanUid', 'price', 'days'])
+        && request.resource.data.status in ['assigned', 'done']);
+      allow delete: if admin();
+
+      match /private/{d} {
+        allow create: if signed() && reqOf(rid).get('uid', '') == request.auth.uid
+          && request.resource.data.uid == request.auth.uid
+          && okStr(request.resource.data.phone, 20);
+        allow read: if admin() || (signed() && (resource.data.get('uid', '') == request.auth.uid
+          || reqOf(rid).get('artisanUid', '') == request.auth.uid));
+      }
+
+      match /offers/{oid} {
+        allow read: if admin() || (signed() && (resource.data.artisanUid == request.auth.uid
+          || reqOf(rid).get('uid', '') == request.auth.uid));
+        allow create, update: if approvedArtisan() && oid == request.auth.uid
+          && request.resource.data.artisanUid == request.auth.uid
+          && reqOf(rid).get('status', '') == 'open'
+          && request.resource.data.price is number && request.resource.data.price > 0
+          && request.resource.data.price < 100000
+          && okStr(request.resource.data.get('note', ''), 300)
+          && request.resource.data.keys().hasOnly(['artisanUid', 'artisanName', 'phone', 'price', 'days', 'note', 'ts']);
+        allow delete: if admin();
+      }
+    }
+  }
+}
